@@ -505,11 +505,13 @@ const { data: savedRow, error } = await _supabase
   .from("vault")
   .upsert({
     id: 1,
-    data: {
-      coins: updated.coins || [],
-      historicalEntities: updated.historicalEntities || [],
-      modernCountryColors: updated.modernCountryColors || {}
-    },
+   data: {
+  coins: updated.coins ?? vaultData.coins ?? [],
+  historicalEntities:
+    updated.historicalEntities ?? vaultData.historicalEntities ?? [],
+  modernCountryColors:
+    updated.modernCountryColors ?? modernCountryColors ?? {}
+},
     updated_at: new Date().toISOString()
   })
   .select("data")
