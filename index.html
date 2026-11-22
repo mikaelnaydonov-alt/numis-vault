@@ -58,7 +58,7 @@
 const SUPABASE_URL = "https://enouipxcdxbailtyjnpd.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_mXpY5hNS9Jc-7vyJbgEL8w_ZcAYt8ir";
 const _supabase = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-const COIN_PHOTOS_BUCKET = "coin photos";
+const COIN_PHOTOS_BUCKET = "coin pictures";
 
 async function compressCoinPhoto(file, maxWidth = 1024, quality = 0.65) {
   const bitmap = await createImageBitmap(file);
