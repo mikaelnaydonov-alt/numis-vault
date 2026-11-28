@@ -21,22 +21,26 @@
   <script src="https://unpkg.com/topojson-client@3"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
-  <style>
-    body {
-      background-color: #05070d;
-      color: #e2e8f0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      touch-action: manipulation;
-      padding-bottom: env(safe-area-inset-bottom);
-    }
-  @media (display-mode: standalone) {
+<style>
   body {
-    min-height: 100dvh;
-    padding-top: calc(env(safe-area-inset-top, 0px) + 8px);
+    background-color: #05070d;
+    color: #e2e8f0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    touch-action: manipulation;
+    padding-bottom: env(safe-area-inset-bottom);
     box-sizing: border-box;
   }
-}
+
+  @media (display-mode: standalone) {
+    body {
+      min-height: 100dvh;
     }
+
+    #root {
+      padding-top: calc(env(safe-area-inset-top, 0px) + 12px);
+      box-sizing: border-box;
+    }
+  }
     .neon-blue { fill: #0066ff !important; filter: drop-shadow(0 0 5px rgba(0, 102, 255, 0.6)); }
 .neon-pink { fill: #ff1493 !important; filter: drop-shadow(0 0 5px rgba(255, 20, 147, 0.6)); }
 .neon-green { fill: #00ff88 !important; filter: drop-shadow(0 0 5px rgba(0, 255, 136, 0.6)); }
@@ -63,10 +67,11 @@
       user-select: none !important;
       -webkit-user-select: none !important;
     }
+   
   </style>
 </head>
 <body>
-  <div id="root"></div>
+  <div id="root" class="app-safe-area"></div>
 
 
   <script>
