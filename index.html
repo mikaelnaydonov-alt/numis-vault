@@ -3,7 +3,14 @@
 <head> 
   
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#05070d" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Coin Vault" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
   <title>Misha’s Coin Vault</title>
   
   <script src="https://cdn.tailwindcss.com"></script>
@@ -20,6 +27,10 @@
       color: #e2e8f0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       touch-action: manipulation;
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    @media (display-mode: standalone) {
+      body { min-height: 100dvh; }
     }
     .neon-blue { fill: #0066ff !important; filter: drop-shadow(0 0 5px rgba(0, 102, 255, 0.6)); }
 .neon-pink { fill: #ff1493 !important; filter: drop-shadow(0 0 5px rgba(255, 20, 147, 0.6)); }
@@ -52,13 +63,138 @@
 <body>
   <div id="root"></div>
 
+
+  <script>
+    let deferredCoinVaultInstallPrompt = null;
+
+    window.addEventListener("beforeinstallprompt", (event) => {
+      event.preventDefault();
+      deferredCoinVaultInstallPrompt = event;
+    });
+
+    window.installCoinVaultPWA = async () => {
+      if (deferredCoinVaultInstallPrompt) {
+        deferredCoinVaultInstallPrompt.prompt();
+        await deferredCoinVaultInstallPrompt.userChoice;
+        deferredCoinVaultInstallPrompt = null;
+        return;
+      }
+
+      const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+      if (isIOS) {
+        alert('To install Coin Vault: tap the Share button in Safari, then choose “Add to Home Screen”.');
+      } else if (window.matchMedia("(display-mode: standalone)").matches) {
+        alert("Coin Vault is already installed on this device.");
+      } else {
+        alert('To install Coin Vault, open your deployed website in Chrome or Edge and use the browser menu → “Install app” or “Add to Home screen”.');
+      }
+    };
+
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(error => {
+          console.error("Service worker registration failed:", error);
+        });
+      });
+    }
+  </script>
+
   <script type="text/babel">
     const { useState, useEffect, useRef, useMemo, useCallback } = React;
 
 const SUPABASE_URL = "https://enouipxcdxbailtyjnpd.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_mXpY5hNS9Jc-7vyJbgEL8w_ZcAYt8ir";
 const _supabase = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const COIN_PHOTOS_BUCKET = "coin pictures";
 
+// Image storage optimisation:
+// - resize large camera images to a maximum of 1200 px on the longest edge
+// - encode as WebP (usually substantially smaller than JPEG at similar detail)
+// - fall back to JPEG on browsers that cannot encode WebP
+// - upload the compressed Blob directly; the database stores only its public URL
+async function compressCoinPhoto(file, maxWidth = 1200, quality = 0.78) {
+  if (!file || !file.type?.startsWith("image/")) {
+    throw new Error("Please choose a valid image file.");
+  }
+  if (file.size > 25 * 1024 * 1024) {
+    throw new Error("That image is larger than 25 MB. Please choose a smaller photo.");
+  }
+
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  } catch (error) {
+    bitmap = await createImageBitmap(file);
+  }
+
+  const scale = Math.min(1, maxWidth / bitmap.width);
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+
+  const ctx = canvas.getContext("2d", { alpha: false });
+  if (!ctx) {
+    bitmap.close?.();
+    throw new Error("Your browser could not prepare this image.");
+  }
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close?.();
+
+  const makeBlob = (mime, q) => new Promise((resolve, reject) => {
+    canvas.toBlob(
+      result => result ? resolve(result) : reject(new Error("Image compression failed")),
+      mime,
+      q
+    );
+  });
+
+  let blob;
+  try {
+    blob = await makeBlob("image/webp", quality);
+    if (blob.type !== "image/webp") throw new Error("WebP encoding is unavailable");
+  } catch (error) {
+    blob = await makeBlob("image/jpeg", 0.76);
+  }
+  canvas.width = 1;
+  canvas.height = 1;
+
+  return {
+    blob,
+    previewUrl: URL.createObjectURL(blob),
+    origKB: (file.size / 1024).toFixed(0),
+    sizeKB: (blob.size / 1024).toFixed(1),
+    format: blob.type === "image/webp" ? "WebP" : "JPEG",
+    savedPercent: file.size > 0 ? Math.max(0, Math.round((1 - blob.size / file.size) * 100)) : 0,
+  };
+}
+
+async function uploadCoinPhotoToStorage(coinId, side, blob) {
+  const isWebP = blob.type === "image/webp";
+  const extension = isWebP ? "webp" : "jpg";
+  const contentType = isWebP ? "image/webp" : "image/jpeg";
+  const filePath = `${coinId}/${side}.${extension}`;
+  const { data, error } = await _supabase.storage
+    .from(COIN_PHOTOS_BUCKET)
+    .upload(filePath, blob, {
+      contentType,
+      cacheControl: "86400",
+      upsert: true,
+    });
+
+  if (error) {
+    throw new Error(`Failed to upload ${side} photo: ${error.message}`);
+  }
+
+  const { data: urlData } = _supabase.storage
+    .from(COIN_PHOTOS_BUCKET)
+    .getPublicUrl(data.path);
+
+  return `${urlData.publicUrl}?t=${Date.now()}`;
+}
 
     const PALETTE_64 = [
       "#00f0ff","#ff007f","#39ff14","#ffaa00","#b026ff","#ff1744","#00e5ff","#76ff03",
@@ -290,9 +426,9 @@ const _supabase = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
       { a3: "OMN", name: "Oman", a2: "OM", coords: [55.9233, 21.4735], anchors: [[55.9, 21.4]] },
       { a3: "PAK", name: "Pakistan", a2: "PK", coords: [69.3451, 30.3753], anchors: [[69.3, 30.3]] },
       { a3: "PLW", name: "Palau", a2: "PW", coords: [134.5825, 7.5150], anchors: [[134.5, 7.5]] },
-      { a3: "PAN", name: "Panama", a2: "PA", coords: [-80.7821, 8.5380], anchors: [-80.7, 8.5] },
+      { a3: "PAN", name: "Panama", a2: "PA", coords: [-80.7821, 8.5380], anchors: [[-80.7, 8.5]] },
       { a3: "PNG", name: "Papua New Guinea", a2: "PG", coords: [143.9555, -6.3150], anchors: [[143.9, -6.3]] },
-      { a3: "PRY", name: "Paraguay", a2: "PY", coords: [-58.4438, -23.4425], anchors: [-58.4, -23.4] },
+      { a3: "PRY", name: "Paraguay", a2: "PY", coords: [-58.4438, -23.4425], anchors: [[-58.4, -23.4]] },
       { a3: "PER", name: "Peru", a2: "PE", coords: [-75.0152, -9.1899], anchors: [[-75.0, -9.1]] },
       { a3: "PHL", name: "Philippines", a2: "PH", coords: [121.7740, 12.8797], anchors: [[121.7, 12.8]] },
       { a3: "POL", name: "Poland", a2: "PL", coords: [19.1451, 51.9194], anchors: [[19.1, 51.9], [21.0, 52.2], [19.9, 50.0], [18.6, 54.3], [16.9, 52.4], [22.5, 51.2], [17.0, 51.1]] },
@@ -429,6 +565,7 @@ const _supabase = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
       const [mapFocusTarget, setMapFocusTarget] = useState(null);
 
       const [modernCountryColors, setModernCountryColors] = useState({});
+      const [isVaultLoaded, setIsVaultLoaded] = useState(false);
       const [inspectingCountry, setInspectingCountry] = useState(null);
 
 useEffect(() => {
@@ -459,11 +596,12 @@ useEffect(() => {
             : []
         });
 
-        setModernCountryColors(
-          cloudVault.modernCountryColors || {}
-        );
+       setModernCountryColors(
+  cloudVault.modernCountryColors || {}
+);
 
-        setCloudStatus("saved");
+setIsVaultLoaded(true);
+setCloudStatus("saved");
       }
     } catch (err) {
       console.error("Cloud fetch error:", err);
@@ -488,24 +626,44 @@ useEffect(() => {
 }, []);
 
 const pushToCloud = async (updated) => {
+  console.log("PUSHTOCLOUD CALLED", updated.modernCountryColors?.FJI);
+  if (!isVaultLoaded) {
+    console.warn("Save prevented: cloud vault has not loaded yet.");
+    return;
+  }
   setVaultData(updated);
   setIsSyncing(true);
   setCloudStatus("saving");
 
   try {
-    const { error } = await _supabase
-      .from("vault")
-      .upsert({
-        id: 1,
-        data: {
-          coins: updated.coins || [],
-          historicalEntities: updated.historicalEntities || [],
-          modernCountryColors: updated.modernCountryColors || {}
-        },
-        updated_at: new Date().toISOString()
-      });
 
-    if (error) throw error;
+const { data: savedRow, error } = await _supabase
+  .from("vault")
+  .upsert({
+    id: 1,
+   data: {
+  coins: updated.coins ?? vaultData.coins ?? [],
+  historicalEntities:
+    updated.historicalEntities ?? vaultData.historicalEntities ?? [],
+  modernCountryColors:
+    updated.modernCountryColors ?? modernCountryColors ?? {}
+},
+    updated_at: new Date().toISOString()
+  })
+  .select("data")
+  .single();
+
+if (error) throw error;
+
+console.log(
+  "FIJI COLOUR SENT:",
+  updated.modernCountryColors?.FJI
+);
+
+console.log(
+  "FIJI COLOUR RETURNED BY SUPABASE:",
+  savedRow?.data?.modernCountryColors?.FJI
+);
 
     setCloudStatus("saved");
   } catch (err) {
@@ -538,7 +696,7 @@ const pushToCloud = async (updated) => {
         if (editingCoin) {
           updatedList = list.map(c => c.id === editingCoin.id ? { ...coin, id: c.id } : c);
         } else {
-          updatedList = [{ ...coin, id: Date.now().toString(), createdAt: new Date().toISOString() }, ...list];
+          updatedList = [{ ...coin, id: coin.id || Date.now().toString(), createdAt: new Date().toISOString() }, ...list];
         }
         pushToCloud({ ...vaultData, coins: updatedList });
         setIsModalOpen(false);
@@ -573,7 +731,7 @@ const pushToCloud = async (updated) => {
       const handleAddHistoricalCoin = (entityId, coinInfo) => {
         const newCoin = {
           ...coinInfo,
-          id: Date.now().toString(),
+          id: coinInfo.id || Date.now().toString(),
           isHistorical: true,
           entityId: entityId,
           createdAt: new Date().toISOString()
@@ -583,11 +741,24 @@ const pushToCloud = async (updated) => {
         alert(`Saved ${coinInfo.denomination} (${coinInfo.year}) to ${coinInfo.countryName}!`);
       };
 
-      const handleSetModernCountryColor = (countryCode, vibrantColor) => {
-        const updatedColors = { ...modernCountryColors, [countryCode]: vibrantColor };
-        setModernCountryColors(updatedColors);
-        pushToCloud({ ...vaultData, modernCountryColors: updatedColors });
-      };
+     
+const handleSetModernCountryColor = (countryCode, vibrantColor) => {
+  const updatedColors = {
+    ...modernCountryColors,
+    [countryCode]: vibrantColor
+  };
+
+  console.log("COLOUR CHANGE:", countryCode, vibrantColor);
+  console.log("FIJI COLOUR IN MAP:", updatedColors.FJI);
+
+  setModernCountryColors(updatedColors);
+
+  pushToCloud({
+    ...vaultData,
+    modernCountryColors: updatedColors
+  });
+};
+
 
       const handleNavigateToCoinOnMap = (coin) => {
         if (coin.isHistorical) {
@@ -642,7 +813,15 @@ const pushToCloud = async (updated) => {
               </div>
             </div>
 
-            <div className="flex bg-slate-900 p-1 rounded-xl border border-slate-800">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => window.installCoinVaultPWA && window.installCoinVaultPWA()}
+                className="px-2 py-1 rounded-lg text-[10px] font-bold text-cyan-300 border border-cyan-800/70 bg-cyan-950/40"
+                title="Install Coin Vault on your phone">
+                ⬇ App
+              </button>
+              <div className="flex bg-slate-900 p-1 rounded-xl border border-slate-800">
               <button 
                 onClick={() => setView("map")} 
                 className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${view === "map" ? "bg-[#00f0ff] text-black shadow-md" : "text-slate-400"}`}>
@@ -658,6 +837,7 @@ const pushToCloud = async (updated) => {
                 className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${view === "historical" ? "bg-amber-400 text-black shadow-md" : "text-amber-400/70"}`}>
                 History
               </button>
+              </div>
             </div>
           </header>
 
@@ -872,6 +1052,11 @@ const pushToCloud = async (updated) => {
                 onSaveEntity={handleSaveHistoricalEntity}
                 onDeleteEntity={handleDeleteHistoricalEntity}
                 onAddHistoricalCoin={handleAddHistoricalCoin}
+                onEditCoin={(c) => {
+                  setEditingCoin(c);
+                  setSelectedCountry({ a3: c.countryCode, name: c.countryName });
+                  setIsModalOpen(true);
+                }}
               />
             )}
           </main>
@@ -966,7 +1151,6 @@ const pushToCloud = async (updated) => {
         hatch.append("line").attr("x1", 0).attr("y1", 0).attr("x2", 0).attr("y2", 8)
           .attr("stroke", "#ff1744").attr("stroke-width", 2.5);
 
-        // Dynamically create a unique, fine-striped pattern per country using adjusted color shades
         Object.entries(countryStatusMap).forEach(([code, st]) => {
           if (st && st.abroadOnly) {
             const baseCol = modernCountryColors[code] || (st.neonColor === "cyan" ? "#00f0ff" : st.neonColor === "magenta" ? "#ff007f" : st.neonColor === "lime" ? "#39ff14" : st.neonColor === "amber" ? "#ffaa00" : st.neonColor === "purple" ? "#b026ff" : "#00f0ff");
@@ -1099,7 +1283,7 @@ const pushToCloud = async (updated) => {
       );
     }
 
-    function HistoricalStudio({ entities, coins, scrubberYear, focusTarget, onSaveEntity, onDeleteEntity, onAddHistoricalCoin }) {
+    function HistoricalStudio({ entities, coins, scrubberYear, focusTarget, onSaveEntity, onDeleteEntity, onAddHistoricalCoin, onEditCoin }) {
       const svgRef = useRef(null);
       const [isVertexMode, setIsVertexMode] = useState(false);
       const isVertexModeRef = useRef(false);
@@ -1125,6 +1309,44 @@ const pushToCloud = async (updated) => {
         grade: "VF",
         notes: ""
       });
+      const [historicalPhotoDrafts, setHistoricalPhotoDrafts] = useState({
+        front: null,
+        back: null
+      });
+      const [historicalPhotoStatus, setHistoricalPhotoStatus] = useState({
+        front: "",
+        back: ""
+      });
+      const [isUploadingHistoricalPhotos, setIsUploadingHistoricalPhotos] = useState(false);
+
+      const handleHistoricalPhotoPick = async (event, side) => {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        setHistoricalPhotoStatus(prev => ({ ...prev, [side]: "Compressing..." }));
+        try {
+          const compressed = await compressCoinPhoto(file, 1200, 0.78);
+          setHistoricalPhotoDrafts(prev => {
+            if (prev[side]?.previewUrl) URL.revokeObjectURL(prev[side].previewUrl);
+            return { ...prev, [side]: compressed };
+          });
+          setHistoricalPhotoStatus(prev => ({
+            ...prev,
+            [side]: `${compressed.origKB} KB → ${compressed.sizeKB} KB · ${compressed.format} · ${compressed.savedPercent}% smaller`
+          }));
+        } catch (error) {
+          console.error(error);
+          setHistoricalPhotoStatus(prev => ({ ...prev, [side]: "Image could not be prepared" }));
+          alert(error.message || "Could not prepare this historical coin photo.");
+        }
+      };
+
+      const clearHistoricalPhoto = (side) => {
+        setHistoricalPhotoDrafts(prev => {
+          if (prev[side]?.previewUrl) URL.revokeObjectURL(prev[side].previewUrl);
+          return { ...prev, [side]: null };
+        });
+        setHistoricalPhotoStatus(prev => ({ ...prev, [side]: "" }));
+      };
 
       const [placingMint, setPlacingMint] = useState(false);
       const placingMintRef = useRef(false);
@@ -1174,8 +1396,7 @@ const pushToCloud = async (updated) => {
               const pat = defs.append("pattern")
                 .attr("id", `stripe-pat-${ent.id}-${idx}`)
                 .attr("width", 8).attr("height", 8)
-                .attr("patternTransform", "rotate(45 0 0)")
-                .attr("patternUnits", "userSpaceOnUse");
+                .attr("patternTransform", "rotate(45 0 0)").attr("patternUnits", "userSpaceOnUse");
               pat.append("rect").attr("width", 8).attr("height", 8).attr("fill", poly.bgColor || "#111625");
               pat.append("line").attr("x1", 0).attr("y1", 0).attr("x2", 0).attr("y2", 8)
                 .attr("stroke", poly.stripeColor || "#ff1744").attr("stroke-width", 2.5);
@@ -1941,6 +2162,13 @@ const pushToCloud = async (updated) => {
             {formatYearDisplay(coin.year)} • {coin.mint || "Mint unknown"}
           </div>
 
+          {(coin.frontPhotoUrl || coin.backPhotoUrl) && (
+            <div className="flex gap-1.5 mt-1.5">
+              {coin.frontPhotoUrl && <img src={coin.frontPhotoUrl} alt="Historical coin obverse" className="w-10 h-10 object-cover rounded border border-slate-700" />}
+              {coin.backPhotoUrl && <img src={coin.backPhotoUrl} alt="Historical coin reverse" className="w-10 h-10 object-cover rounded border border-slate-700" />}
+            </div>
+          )}
+
           {notInHand && (
             <div className="text-[9px] text-yellow-400 mt-1 font-semibold">
               NOT IN HAND
@@ -1987,19 +2215,85 @@ const pushToCloud = async (updated) => {
                   <button onClick={() => setIsAddingCoinForEntity(null)} className="text-slate-400 hover:text-white text-sm font-bold">✕</button>
                 </div>
 
-                <form onSubmit={e => {
+                <form onSubmit={async e => {
                   e.preventDefault();
-                  onAddHistoricalCoin(isAddingCoinForEntity.id, {
-                    ...historicalCoinForm,
-                    countryCode: "HIST",
-                    countryName: isAddingCoinForEntity.name,
-                    inPossession: true,
-                    neonColor: "amber"
-                  });
-                  setIsAddingCoinForEntity(null);
-                  setHistoricalCoinForm({ denomination: "", year: "", ruler: "", mint: "", grade: "VF", notes: "" });
+                  setIsUploadingHistoricalPhotos(true);
+                  try {
+                    // Create the ID before upload so both image files and the coin record share it.
+                    const historicalCoinId = Date.now().toString();
+                    let frontPhotoUrl = "";
+                    let backPhotoUrl = "";
+
+                    if (historicalPhotoDrafts.front?.blob) {
+                      frontPhotoUrl = await uploadCoinPhotoToStorage(
+                        historicalCoinId, "front", historicalPhotoDrafts.front.blob
+                      );
+                    }
+                    if (historicalPhotoDrafts.back?.blob) {
+                      backPhotoUrl = await uploadCoinPhotoToStorage(
+                        historicalCoinId, "back", historicalPhotoDrafts.back.blob
+                      );
+                    }
+
+                    onAddHistoricalCoin(isAddingCoinForEntity.id, {
+                      ...historicalCoinForm,
+                      id: historicalCoinId,
+                      frontPhotoUrl,
+                      backPhotoUrl,
+                      countryCode: "HIST",
+                      countryName: isAddingCoinForEntity.name,
+                      isHistorical: true,
+                      inPossession: true,
+                      neonColor: "amber"
+                    });
+                    setIsAddingCoinForEntity(null);
+                    setHistoricalCoinForm({ denomination: "", year: "", ruler: "", mint: "", grade: "VF", notes: "" });
+                    setHistoricalPhotoDrafts({ front: null, back: null });
+                    setHistoricalPhotoStatus({ front: "", back: "" });
+                  } catch (error) {
+                    console.error(error);
+                    alert(error.message || "Could not upload historical coin photos. The coin was not saved.");
+                  } finally {
+                    setIsUploadingHistoricalPhotos(false);
+                  }
                 }} className="space-y-2.5 text-xs">
                   
+                  <div className="bg-[#12182b] p-3 rounded-xl border border-slate-800 space-y-2">
+                    <div className="font-bold text-amber-400">Historical Coin Photos (Front & Back)</div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {["front", "back"].map(side => {
+                        const draft = historicalPhotoDrafts[side];
+                        const label = side === "front" ? "Front (Obverse)" : "Back (Reverse)";
+                        return (
+                          <div key={side} className="bg-[#0b101e] border border-slate-800 rounded-lg p-2 space-y-1.5">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-white font-semibold text-[10px]">{label}</span>
+                              {draft && (
+                                <button type="button" onClick={() => clearHistoricalPhoto(side)}
+                                  className="text-[10px] text-red-400">Remove</button>
+                              )}
+                            </div>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              onChange={event => handleHistoricalPhotoPick(event, side)}
+                              className="w-full text-[9px] text-slate-300 file:mr-1 file:py-1 file:px-1.5 file:rounded file:border-0 file:bg-amber-400/20 file:text-amber-300"
+                            />
+                            {draft?.previewUrl && (
+                              <img src={draft.previewUrl} alt={`${label} preview`}
+                                className="w-full aspect-square object-cover rounded-md border border-slate-700" />
+                            )}
+                            {historicalPhotoStatus[side] && (
+                              <div className="text-[9px] text-emerald-400">{historicalPhotoStatus[side]}</div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[9px] text-slate-500">Photos are compressed and stored in your Supabase “coin pictures” bucket.</p>
+                  </div>
+
                   <div>
                     <label className="text-slate-400 block mb-1">Denomination *</label>
                     <input 
@@ -2065,9 +2359,10 @@ const pushToCloud = async (updated) => {
                   </div>
 
                   <button 
-                    type="submit" 
-                    className="w-full py-2.5 bg-amber-400 text-black font-extrabold rounded-xl text-xs uppercase tracking-wider shadow-lg">
-                    Save Historical Coin to Vault
+                    type="submit"
+                    disabled={isUploadingHistoricalPhotos}
+                    className="w-full py-2.5 bg-amber-400 text-black font-extrabold rounded-xl text-xs uppercase tracking-wider shadow-lg disabled:opacity-50">
+                    {isUploadingHistoricalPhotos ? "Uploading Photos..." : "Save Historical Coin to Vault"}
                   </button>
                 </form>
               </div>
@@ -2242,7 +2537,39 @@ function CountryInspectorModal({
                   </button>
                 </div>
 
-                
+                {(viewingCoin.frontPhotoUrl || viewingCoin.backPhotoUrl) && (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="bg-[#101526] border border-slate-800 rounded-xl p-2 text-center">
+                      <div className="text-[10px] text-slate-400 uppercase font-bold mb-1">Front (Obverse)</div>
+                      {viewingCoin.frontPhotoUrl ? (
+                        <img
+                          src={viewingCoin.frontPhotoUrl}
+                          alt="Front of coin"
+                          className="w-full aspect-square object-cover rounded-lg border border-slate-800"
+                        />
+                      ) : (
+                        <div className="w-full aspect-square rounded-lg bg-[#0a0e1a] flex items-center justify-center text-[11px] text-slate-500">
+                          No front photo
+                        </div>
+                      )}
+                    </div>
+                    <div className="bg-[#101526] border border-slate-800 rounded-xl p-2 text-center">
+                      <div className="text-[10px] text-slate-400 uppercase font-bold mb-1">Back (Reverse)</div>
+                      {viewingCoin.backPhotoUrl ? (
+                        <img
+                          src={viewingCoin.backPhotoUrl}
+                          alt="Back of coin"
+                          className="w-full aspect-square object-cover rounded-lg border border-slate-800"
+                        />
+                      ) : (
+                        <div className="w-full aspect-square rounded-lg bg-[#0a0e1a] flex items-center justify-center text-[11px] text-slate-500">
+                          No back photo
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* All Available Coin Information */}
                 <div className="grid grid-cols-2 gap-2">
                   {[
@@ -2452,7 +2779,22 @@ function CountryInspectorModal({
                       </div>
                     </div>
 
-                    
+                    {(coin.frontPhotoUrl || coin.backPhotoUrl) && (
+                      <div className="grid grid-cols-2 gap-2">
+                        {coin.frontPhotoUrl && (
+                          <div className="relative">
+                            <img src={coin.frontPhotoUrl} alt="Front" className="w-full h-24 object-cover rounded-lg border border-slate-800" />
+                            <span className="absolute bottom-1 left-1 text-[9px] bg-black/75 text-white px-1.5 py-0.5 rounded">Front</span>
+                          </div>
+                        )}
+                        {coin.backPhotoUrl && (
+                          <div className="relative">
+                            <img src={coin.backPhotoUrl} alt="Back" className="w-full h-24 object-cover rounded-lg border border-slate-800" />
+                            <span className="absolute bottom-1 left-1 text-[9px] bg-black/75 text-white px-1.5 py-0.5 rounded">Back</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-2 gap-1 bg-[#080b14] p-1.5 rounded-lg text-[10px] text-slate-300">
                       <div><span className="text-slate-500">Year:</span> {formatYearDisplay(coin.year)}</div>
@@ -2485,11 +2827,14 @@ function CountryInspectorModal({
 
     // --- UNIFIED ADD/EDIT COIN MODAL COMPONENT ---
     function AddEditCoinModal({ initialCountry, editingCoin, onClose, onSave, onSetModernCountryColor, modernCountryColors }) {
+      const coinIdRef = useRef(editingCoin?.id || Date.now().toString());
+
       const [formData, setFormData] = useState({
         countryCode: initialCountry?.a3 || editingCoin?.countryCode || "",
         countryName: initialCountry?.name || editingCoin?.countryName || "",
         isTerritory: !!initialCountry?.isTerritory || !!editingCoin?.isTerritory,
         motherCountry: initialCountry?.motherCountry || editingCoin?.motherCountry || "",
+        entityId: editingCoin?.entityId || "",
         denomination: editingCoin?.denomination || "",
         year: editingCoin?.year || "",
         ruler: editingCoin?.ruler || "",
@@ -2500,14 +2845,82 @@ function CountryInspectorModal({
         isHistorical: editingCoin?.isHistorical || false,
         neonColor: editingCoin?.neonColor || "cyan",
         shape: editingCoin?.shape || "round",
-        notes: editingCoin?.notes || ""
+        notes: editingCoin?.notes || "",
+        frontPhotoUrl: editingCoin?.frontPhotoUrl || "",
+        backPhotoUrl: editingCoin?.backPhotoUrl || ""
       });
 
-      const handleImageUpload = async (e, field) => {
-        const file = e.target.files[0];
-        if (file) {
-          const compressed = await compressImage(file, 400, 0.7);
-          setFormData(prev => ({ ...prev, [field]: compressed }));
+      const [photoDrafts, setPhotoDrafts] = useState({
+        front: null, // { blob, previewUrl, origKB, sizeKB }
+        back: null
+      });
+      const [photoStatus, setPhotoStatus] = useState({ front: "", back: "" });
+      const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
+
+      const handlePhotoPick = async (e, side) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        setPhotoStatus(prev => ({ ...prev, [side]: "Compressing..." }));
+        try {
+          const compressed = await compressCoinPhoto(file, 1200, 0.78);
+          setPhotoDrafts(prev => {
+            if (prev[side]?.previewUrl) {
+              URL.revokeObjectURL(prev[side].previewUrl);
+            }
+            return { ...prev, [side]: compressed };
+          });
+          setPhotoStatus(prev => ({
+            ...prev,
+            [side]: `${compressed.origKB} KB → ${compressed.sizeKB} KB · ${compressed.format} · ${compressed.savedPercent}% smaller`
+          }));
+        } catch (err) {
+          console.error(err);
+          setPhotoStatus(prev => ({ ...prev, [side]: "Compression failed" }));
+        }
+      };
+
+      const handleClearPhoto = (side) => {
+        setPhotoDrafts(prev => {
+          if (prev[side]?.previewUrl) {
+            URL.revokeObjectURL(prev[side].previewUrl);
+          }
+          return { ...prev, [side]: null };
+        });
+        setPhotoStatus(prev => ({ ...prev, [side]: "" }));
+        setFormData(prev => ({
+          ...prev,
+          [side === "front" ? "frontPhotoUrl" : "backPhotoUrl"]: ""
+        }));
+      };
+
+      const handleFormSubmit = async (e) => {
+        e.preventDefault();
+        setIsUploadingPhotos(true);
+
+        try {
+          const coinRecordId = coinIdRef.current;
+          let frontPhotoUrl = formData.frontPhotoUrl;
+          let backPhotoUrl = formData.backPhotoUrl;
+
+          if (photoDrafts.front?.blob) {
+            frontPhotoUrl = await uploadCoinPhotoToStorage(coinRecordId, "front", photoDrafts.front.blob);
+          }
+          if (photoDrafts.back?.blob) {
+            backPhotoUrl = await uploadCoinPhotoToStorage(coinRecordId, "back", photoDrafts.back.blob);
+          }
+
+          onSave({
+            ...formData,
+            id: coinRecordId,
+            frontPhotoUrl,
+            backPhotoUrl
+          });
+        } catch (err) {
+          console.error(err);
+          alert(err.message || "Could not upload coin photo.");
+        } finally {
+          setIsUploadingPhotos(false);
         }
       };
 
@@ -2516,6 +2929,9 @@ function CountryInspectorModal({
         const ter = TERRITORIES_LIST.find(t => t.code === formData.countryCode);
         return getFlagEmoji(sov?.a2 || ter?.a2);
       }, [formData.countryCode]);
+
+      const frontPreviewSrc = photoDrafts.front?.previewUrl || formData.frontPhotoUrl;
+      const backPreviewSrc = photoDrafts.back?.previewUrl || formData.backPhotoUrl;
 
       return (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
@@ -2530,7 +2946,83 @@ function CountryInspectorModal({
               <button onClick={onClose} className="text-slate-400 hover:text-white text-base font-bold">✕</button>
             </div>
 
-            <form onSubmit={e => { e.preventDefault(); onSave({ ...formData, id: editingCoin?.id || Date.now().toString() }); }} className="space-y-3.5 text-xs">
+            <form onSubmit={handleFormSubmit} className="space-y-3.5 text-xs">
+
+              {/* Front & Back Coin Camera Upload */}
+              <div className="bg-[#12182b] p-3 rounded-2xl border border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-cyan-400">Coin Photos (Front & Back)</span>
+                  <span className="text-[10px] text-slate-400">Auto-optimised (max 1200px WebP)</span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="bg-[#0b101e] border border-slate-800 rounded-xl p-2 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="coinFrontCamera" className="font-semibold text-white">Front (Obverse)</label>
+                      {frontPreviewSrc && (
+                        <button
+                          type="button"
+                          onClick={() => handleClearPhoto("front")}
+                          className="text-[10px] text-red-400 hover:underline"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="coinFrontCamera"
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={(e) => handlePhotoPick(e, "front")}
+                      className="w-full text-[10px] text-slate-300 file:mr-1.5 file:py-1 file:px-2 file:rounded-lg file:border-0 file:bg-cyan-500/20 file:text-cyan-300 file:font-bold"
+                    />
+                    {frontPreviewSrc && (
+                      <img
+                        src={frontPreviewSrc}
+                        alt="Front coin preview"
+                        className="w-full aspect-square object-cover rounded-lg border border-slate-700/70"
+                      />
+                    )}
+                    {photoStatus.front && (
+                      <div className="text-[10px] text-emerald-400 font-mono">{photoStatus.front}</div>
+                    )}
+                  </div>
+
+                  <div className="bg-[#0b101e] border border-slate-800 rounded-xl p-2 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="coinBackCamera" className="font-semibold text-white">Back (Reverse)</label>
+                      {backPreviewSrc && (
+                        <button
+                          type="button"
+                          onClick={() => handleClearPhoto("back")}
+                          className="text-[10px] text-red-400 hover:underline"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="coinBackCamera"
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={(e) => handlePhotoPick(e, "back")}
+                      className="w-full text-[10px] text-slate-300 file:mr-1.5 file:py-1 file:px-2 file:rounded-lg file:border-0 file:bg-cyan-500/20 file:text-cyan-300 file:font-bold"
+                    />
+                    {backPreviewSrc && (
+                      <img
+                        src={backPreviewSrc}
+                        alt="Back coin preview"
+                        className="w-full aspect-square object-cover rounded-lg border border-slate-700/70"
+                      />
+                    )}
+                    {photoStatus.back && (
+                      <div className="text-[10px] text-emerald-400 font-mono">{photoStatus.back}</div>
+                    )}
+                  </div>
+                </div>
+              </div>
               
               <div>
                 <label className="text-slate-400 block mb-1">Country / Territory</label>
@@ -2678,11 +3170,11 @@ function CountryInspectorModal({
               </div>
 
               <div className="flex gap-2 pt-2">
-                <button type="button" onClick={onClose} className="flex-1 py-2.5 bg-slate-800 text-slate-300 font-bold rounded-xl text-xs hover:bg-slate-700">
+                <button type="button" onClick={onClose} disabled={isUploadingPhotos} className="flex-1 py-2.5 bg-slate-800 text-slate-300 font-bold rounded-xl text-xs hover:bg-slate-700 disabled:opacity-50">
                   Cancel
                 </button>
-                <button type="submit" className="flex-1 py-2.5 bg-[#00f0ff] hover:bg-[#00d0df] text-black font-extrabold rounded-xl text-xs uppercase tracking-wider shadow-lg">
-                  Save Coin
+                <button type="submit" disabled={isUploadingPhotos} className="flex-1 py-2.5 bg-[#00f0ff] hover:bg-[#00d0df] text-black font-extrabold rounded-xl text-xs uppercase tracking-wider shadow-lg disabled:opacity-50">
+                  {isUploadingPhotos ? "Uploading Photos..." : "Save Coin"}
                 </button>
               </div>
 
