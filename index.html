@@ -29,8 +29,13 @@
       touch-action: manipulation;
       padding-bottom: env(safe-area-inset-bottom);
     }
-    @media (display-mode: standalone) {
-      body { min-height: 100dvh; }
+  @media (display-mode: standalone) {
+  body {
+    min-height: 100dvh;
+    padding-top: calc(env(safe-area-inset-top, 0px) + 8px);
+    box-sizing: border-box;
+  }
+}
     }
     .neon-blue { fill: #0066ff !important; filter: drop-shadow(0 0 5px rgba(0, 102, 255, 0.6)); }
 .neon-pink { fill: #ff1493 !important; filter: drop-shadow(0 0 5px rgba(255, 20, 147, 0.6)); }
