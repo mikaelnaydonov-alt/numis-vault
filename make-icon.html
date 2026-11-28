@@ -1,0 +1,78 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Coin Vault Icon Creator</title>
+</head>
+<body style="background:#111;color:white;font-family:Arial;text-align:center;padding:30px">
+
+<h2>Alexander III Coin Icon Creator</h2>
+<p>Click the buttons to save your three app icons.</p>
+
+<div id="status">Loading original photograph...</div>
+<div id="preview"></div>
+<div id="downloads"></div>
+
+<script>
+const imageUrl =
+  "https://i.postimg.cc/DyxKKtfj/roman-coin-1.jpg";
+
+const img = new Image();
+img.crossOrigin = "anonymous";
+
+img.onload = () => {
+  document.getElementById("status").textContent =
+    "Photograph loaded successfully.";
+
+  [180, 192, 512].forEach(size => {
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "black";
+    ctx.fillRect(0, 0, size, size);
+
+    const scale = Math.min(
+      size / img.width,
+      size / img.height
+    );
+
+    const width = img.width * scale;
+    const height = img.height * scale;
+
+    ctx.drawImage(
+      img,
+      (size - width) / 2,
+      (size - height) / 2,
+      width,
+      height
+    );
+
+    const filename =
+      size === 180 ? "apple-touch-icon.png" :
+      size === 192 ? "icon-192.png" :
+      "icon-512.png";
+
+    const link = document.createElement("a");
+    link.textContent = "Download " + filename;
+    link.download = filename;
+    link.href = canvas.toDataURL("image/png");
+    link.style.display = "block";
+    link.style.color = "#7dd3fc";
+    link.style.margin = "15px";
+
+    document.getElementById("downloads").appendChild(link);
+  });
+};
+
+img.onerror = () => {
+  document.getElementById("status").textContent =
+    "Could not load the photograph. The image host may block browser access.";
+};
+
+img.src = imageUrl;
+</script>
+
+</body>
+</html>
