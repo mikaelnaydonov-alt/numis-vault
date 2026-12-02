@@ -837,6 +837,18 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
     modernCountryColors: updatedColors
   });
 };
+      
+      const handleNavigateToCoinOnMap = (coin) => {
+        if (coin.isHistorical) {
+          const matchedEntity = (vaultData.historicalEntities || []).find(e => e.id === coin.entityId);
+          if (matchedEntity) {
+            setScrubberYear(parseInt(matchedEntity.startYear, 10));
+            setView("historical");
+            const coords = matchedEntity.mint?.coords || matchedEntity.polygons?.[0]?.points?.[0];
+            if (coords) setMapFocusTarget({ coords: coords, zoomLevel: 25 });
+          } else {
+            setView("historical");
+          }
 
         } else {
           const sov = SOVEREIGN_LIST.find(s => s.a3 === coin.countryCode);
