@@ -31,14 +31,25 @@
     box-sizing: border-box;
   }
 
-  @media (display-mode: standalone) {
-    body {
-      min-height: 100dvh;
-    }
-
+  @media (max-width: 640px) {
+    body { min-height: 100dvh; }
     #root {
-      padding-top: calc(env(safe-area-inset-top, 0px) + 18px);
+      padding-top: max(env(safe-area-inset-top, 0px), 28px);
       box-sizing: border-box;
+    }
+    #root > .app-shell {
+      height: calc(100dvh - max(env(safe-area-inset-top, 0px), 28px)) !important;
+      min-height: 0 !important;
+    }
+  }
+
+  @media (display-mode: standalone) {
+    body { min-height: 100dvh; }
+    #root {
+      padding-top: max(env(safe-area-inset-top, 0px), 30px);
+    }
+    #root > .app-shell {
+      height: calc(100dvh - max(env(safe-area-inset-top, 0px), 30px)) !important;
     }
   }
     .neon-blue { fill: #0066ff !important; filter: drop-shadow(0 0 5px rgba(0, 102, 255, 0.6)); }
@@ -864,7 +875,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
       };
 
       return (
-        <div className="flex flex-col h-screen max-w-lg mx-auto md:max-w-5xl bg-[#05070d] border-x border-slate-800">
+        <div className="app-shell flex flex-col h-screen max-w-lg mx-auto md:max-w-5xl bg-[#05070d] border-x border-slate-800">
           
           <header className="p-3 bg-[#0a0e1a] border-b border-slate-800 flex items-center justify-between">
             <div>
@@ -1008,6 +1019,31 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
                 onChange={e => setScrubberYear(parseInt(e.target.value, 10))}
                 className="w-full accent-amber-400 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
               />
+              <div className="relative h-6 mt-1 border-t border-slate-800/70" aria-label="Historical entity timeline markers">
+                {(vaultData.historicalEntities || []).map((entity, markerIndex) => {
+                  const start = Number(entity.startYear);
+                  if (!Number.isFinite(start) || start < sliderConfig.min || start > sliderConfig.max) return null;
+                  const left = ((start - sliderConfig.min) / (sliderConfig.max - sliderConfig.min)) * 100;
+                  const coords = entity.mint?.coords || (entity.polygons?.[0]?.points?.length
+                    ? entity.polygons[0].points.reduce((acc, point) => [acc[0] + point[0] / entity.polygons[0].points.length, acc[1] + point[1] / entity.polygons[0].points.length], [0, 0])
+                    : null);
+                  return (
+                    <button
+                      key={entity.id}
+                      type="button"
+                      title={`${entity.name} · ${formatYearDisplay(start)} — click to jump to this entity`}
+                      aria-label={`Jump to ${entity.name}, ${formatYearDisplay(start)}`}
+                      onClick={() => {
+                        setScrubberYear(start);
+                        setView("historical");
+                        if (coords) setMapFocusTarget({ coords, zoomLevel: 10, markerJump: Date.now() });
+                      }}
+                      className="absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full border-2 border-[#080b14] bg-amber-400 shadow-[0_0_7px_rgba(251,191,36,0.8)] hover:scale-150 focus:scale-150 focus:outline-none focus:ring-2 focus:ring-amber-200 z-10"
+                      style={{ left: `${left}%`, top: `${-5 + (markerIndex % 3) * 5}px` }}
+                    />
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -1084,7 +1120,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
                       <div className="text-sm font-black text-[#39ff14]">{sovereignCount}/195</div>
                     </div>
                     <div className="bg-[#0e1424] border border-slate-800/80 p-2 rounded-xl text-center">
-                      <div className="text-[10px] text-slate-400">Empires</div>
+                      <div className="text-[10px] text-slate-400">Historical Entities</div>
                       <div className="text-sm font-black text-amber-400">{(vaultData.historicalEntities || []).length}</div>
                     </div>
                   </div>
@@ -1170,6 +1206,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
     function InteractiveWorldMap({ coins, modernCountryColors, focusTarget, onSelectModernCountry }) {
       const svgRef = useRef(null);
       const zoomBehaviorRef = useRef(null);
+      const currentTransformRef = useRef(d3.zoomIdentity);
       const projectionRef = useRef(d3.geoNaturalEarth1().scale(150).translate([400, 240]));
 
      const countryStatusMap = useMemo(() => {
@@ -1255,10 +1292,13 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
         const path = d3.geoPath().projection(projection);
 
         const zoom = d3.zoom().scaleExtent([1, 250]).on("zoom", (e) => {
+          currentTransformRef.current = e.transform;
           g.attr("transform", e.transform);
         });
         zoomBehaviorRef.current = zoom;
         svg.call(zoom);
+        // Rebuilding country fills must not reset the user's current map position.
+        svg.call(zoom.transform, currentTransformRef.current);
 
         Promise.all([
           d3.json("https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json"),
@@ -1301,6 +1341,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
               return `neon-${st.neonColor} cursor-pointer stroke-white/30 stroke-[0.35]`;
             })
             .on("click", (e, d) => {
+              e.stopPropagation();
               const baseInfo = nameMap[d.id] || { a3: "WLD", name: "Selected Territory" };
               const match = SOVEREIGN_LIST.find(s => s.a3 === baseInfo.a3);
               onSelectModernCountry(match || baseInfo);
@@ -1311,7 +1352,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
             .enter().append("circle")
             .attr("cx", d => projection(d.coords)[0])
             .attr("cy", d => projection(d.coords)[1])
-            .attr("r", 2.6)
+            .attr("r", 5)
             .attr("style", d => modernCountryColors[d.a3] ? `fill: ${modernCountryColors[d.a3]} !important;` : "")
             .attr("class", d => {
               const st = countryStatusMap[d.a3];
@@ -1326,7 +1367,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
             .enter().append("circle")
             .attr("cx", d => projection(d.coords)[0])
             .attr("cy", d => projection(d.coords)[1])
-            .attr("r", 3)
+            .attr("r", 5)
             .attr("style", d => modernCountryColors[d.code] ? `fill: ${modernCountryColors[d.code]} !important;` : "")
             .attr("fill", "url(#diagonalHatchRed)")
             .attr("stroke", "#ff1744")
@@ -1498,6 +1539,8 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
 
         zoomBehaviorRef.current = zoom;
         svg.call(zoom);
+        // Keep pan/zoom when entity data or draft boundaries cause the SVG to redraw.
+        svg.call(zoom.transform, currentTransformRef.current);
 
         Promise.all([
           d3.json("https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json"),
@@ -1834,13 +1877,13 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
               onClick={() => setMetaModalOpen(true)}
               className="bg-[#0b101eee] border border-amber-400/60 text-amber-400 hover:text-white px-3 py-1.5 rounded-xl text-xs font-bold shadow-lg backdrop-blur-md flex items-center gap-1.5">
               <span>🏛</span>
-              <span>{closedPolygons.length > 0 ? "Edit Empire Specs" : "New Empire Setup"}</span>
+              <span>{closedPolygons.length > 0 ? "Edit Entity Details" : "New Historical Entity"}</span>
             </button>
             {closedPolygons.length > 0 && (
               <button 
                 onClick={handleSaveCompleteEntity}
                 className="bg-amber-400 text-black px-3.5 py-1.5 rounded-xl text-xs font-black shadow-lg hover:bg-amber-300">
-                Save Empire
+                Save Entity
               </button>
             )}
             {activeAppendingEntityId && (
@@ -1980,7 +2023,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
 
                 <div className="space-y-2.5 text-xs">
                   <div>
-                    <label className="text-slate-400 block mb-1">Entity / Empire Name *</label>
+                    <label className="text-slate-400 block mb-1">Historical Entity Name *</label>
                     <input 
                       required 
                       value={entityMeta.name} 
@@ -2035,7 +2078,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
 
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-slate-400 font-bold">Empire Color:</label>
+                      <label className="text-slate-400 font-bold">Historical Entity Color:</label>
                       <div className="w-4 h-4 rounded-full border border-white" style={{ backgroundColor: entityMeta.bgColor }}></div>
                     </div>
                     <div className="grid grid-cols-8 gap-1.5 max-h-24 overflow-y-auto hide-scrollbar p-1.5 bg-[#070b14] rounded-xl border border-slate-800">
@@ -2066,7 +2109,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
               <div className="bg-[#0e1424] border border-slate-800 rounded-3xl w-full max-w-sm p-4 space-y-3.5 shadow-2xl">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-800">
                   <h3 className="text-xs font-bold text-white uppercase tracking-wider">
-                    Set Color: <span className="text-amber-400">{colorPaletteModalEntity.name}</span>
+                    Set Entity Color: <span className="text-amber-400">{colorPaletteModalEntity.name}</span>
                   </h3>
                   <button onClick={() => setColorPaletteModalEntity(null)} className="text-slate-400 hover:text-white text-sm font-bold">✕</button>
                 </div>
@@ -2151,7 +2194,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
 
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-xs font-bold text-amber-400">Countries in this Empire ({modernNationsInEmpire.length}):</span>
+                    <span className="text-xs font-bold text-amber-400">Countries within this Historical Entity ({modernNationsInEmpire.length}):</span>
                   </div>
 
                   <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto hide-scrollbar p-2 bg-[#090d18] rounded-xl border border-slate-800">
@@ -2177,7 +2220,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
                       className="w-4 h-4 rounded-full border border-white" 
                       style={{ backgroundColor: inspectingEntity.polygons?.[0]?.bgColor || "#ffd600" }}>
                     </div>
-                    <span className="text-xs text-white font-medium">Empire Color / Stripe</span>
+                    <span className="text-xs text-white font-medium">Entity Color / Stripe</span>
                   </div>
                   <button 
                     onClick={() => {
@@ -2203,7 +2246,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
                   <div className="space-y-1.5 max-h-36 overflow-y-auto hide-scrollbar">
                    {coinsForInspectedEntity.length === 0 ? (
   <div className="p-3 bg-[#101526] rounded-xl text-center text-slate-500 text-xs">
-    No coins attached to this empire yet.
+    No coins attached to this historical entity yet.
   </div>
 ) : (
   coinsForInspectedEntity.map(coin => {
@@ -2265,7 +2308,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
                     onClick={() => handleDeleteEmpire(inspectingEntity)}
                     className="w-full py-2 bg-red-950/40 hover:bg-red-900/60 border border-red-800/60 text-red-400 font-bold text-xs rounded-xl transition-colors flex items-center justify-center gap-1.5">
                     <span>🗑</span>
-                    <span>Delete Empire & All Associated Coins</span>
+                    <span>Delete Historical Entity & All Associated Coins</span>
                   </button>
                 </div>
 
@@ -2792,7 +2835,7 @@ function CountryInspectorModal({
             <div className="flex gap-2">
               <input
                 type="text"
-                placeholder="Search coin, empire, ruler, mint..."
+                placeholder="Search coin, historical entity, ruler, mint..."
                 value={query}
                 onChange={e => setQuery(e.target.value)}
                 className="flex-1 bg-[#101524] border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00f0ff]"
