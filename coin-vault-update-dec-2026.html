@@ -126,6 +126,12 @@
 const SUPABASE_URL = "https://enouipxcdxbailtyjnpd.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_mXpY5hNS9Jc-7vyJbgEL8w_ZcAYt8ir";
 const _supabase = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+// Preserve map position if React temporarily unmounts or rebuilds either map.
+let coinVaultModernMapTransform = d3.zoomIdentity;
+let coinVaultHistoricalMapTransform = d3.zoomIdentity;
+let coinVaultModernFocusKey = null;
+let coinVaultHistoricalFocusKey = null;
+
 const COIN_PHOTOS_BUCKET = "coin pictures";
 
 // Image storage optimisation:
@@ -846,7 +852,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
             setScrubberYear(parseInt(matchedEntity.startYear, 10));
             setView("historical");
             const coords = matchedEntity.mint?.coords || matchedEntity.polygons?.[0]?.points?.[0];
-            if (coords) setMapFocusTarget({ coords: coords, zoomLevel: 25 });
+            if (coords) setMapFocusTarget({ coords: coords, zoomLevel: 25, focusId: `historical-${coin.id}-${Date.now()}` });
           } else {
             setView("historical");
           }
@@ -855,7 +861,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
           const ter = TERRITORIES_LIST.find(t => t.code === coin.countryCode);
           const coords = sov ? sov.coords : (ter ? ter.coords : [15, 50]);
           setView("map");
-          setMapFocusTarget({ coords: coords, zoomLevel: 14 });
+          setMapFocusTarget({ coords: coords, zoomLevel: 14, focusId: `modern-${coin.id}-${Date.now()}` });
         }
       };
 
@@ -1019,31 +1025,6 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
                 onChange={e => setScrubberYear(parseInt(e.target.value, 10))}
                 className="w-full accent-amber-400 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
               />
-              <div className="relative h-6 mt-1 border-t border-slate-800/70" aria-label="Historical entity timeline markers">
-                {(vaultData.historicalEntities || []).map((entity, markerIndex) => {
-                  const start = Number(entity.startYear);
-                  if (!Number.isFinite(start) || start < sliderConfig.min || start > sliderConfig.max) return null;
-                  const left = ((start - sliderConfig.min) / (sliderConfig.max - sliderConfig.min)) * 100;
-                  const coords = entity.mint?.coords || (entity.polygons?.[0]?.points?.length
-                    ? entity.polygons[0].points.reduce((acc, point) => [acc[0] + point[0] / entity.polygons[0].points.length, acc[1] + point[1] / entity.polygons[0].points.length], [0, 0])
-                    : null);
-                  return (
-                    <button
-                      key={entity.id}
-                      type="button"
-                      title={`${entity.name} · ${formatYearDisplay(start)} — click to jump to this entity`}
-                      aria-label={`Jump to ${entity.name}, ${formatYearDisplay(start)}`}
-                      onClick={() => {
-                        setScrubberYear(start);
-                        setView("historical");
-                        if (coords) setMapFocusTarget({ coords, zoomLevel: 10, markerJump: Date.now() });
-                      }}
-                      className="absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full border-2 border-[#080b14] bg-amber-400 shadow-[0_0_7px_rgba(251,191,36,0.8)] hover:scale-150 focus:scale-150 focus:outline-none focus:ring-2 focus:ring-amber-200 z-10"
-                      style={{ left: `${left}%`, top: `${-5 + (markerIndex % 3) * 5}px` }}
-                    />
-                  );
-                })}
-              </div>
             </div>
           )}
 
@@ -1206,7 +1187,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
     function InteractiveWorldMap({ coins, modernCountryColors, focusTarget, onSelectModernCountry }) {
       const svgRef = useRef(null);
       const zoomBehaviorRef = useRef(null);
-      const currentTransformRef = useRef(d3.zoomIdentity);
+      const currentTransformRef = useRef(coinVaultModernMapTransform);
       const projectionRef = useRef(d3.geoNaturalEarth1().scale(150).translate([400, 240]));
 
      const countryStatusMap = useMemo(() => {
@@ -1293,6 +1274,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
 
         const zoom = d3.zoom().scaleExtent([1, 250]).on("zoom", (e) => {
           currentTransformRef.current = e.transform;
+          coinVaultModernMapTransform = e.transform;
           g.attr("transform", e.transform);
         });
         zoomBehaviorRef.current = zoom;
@@ -1379,6 +1361,9 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
 
       useEffect(() => {
         if (!focusTarget || !svgRef.current || !zoomBehaviorRef.current) return;
+        const focusKey = JSON.stringify([focusTarget.coords, focusTarget.zoomLevel || 12, focusTarget.focusId || null]);
+        if (coinVaultModernFocusKey === focusKey) return;
+        coinVaultModernFocusKey = focusKey;
         const [x, y] = projectionRef.current(focusTarget.coords);
         const k = focusTarget.zoomLevel || 12;
         const transform = d3.zoomIdentity.translate(400 - x * k, 240 - y * k).scale(k);
@@ -1402,6 +1387,8 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
 
       const [closedPolygons, setClosedPolygons] = useState([]);
       const [inspectingEntity, setInspectingEntity] = useState(null);
+      const [entityChoices, setEntityChoices] = useState([]);
+      const [selectedTimelineEntityId, setSelectedTimelineEntityId] = useState(null);
 
       const [activeAppendingEntityId, setActiveAppendingEntityId] = useState(null);
 
@@ -1477,7 +1464,9 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
 
       const projectionRef = useRef(d3.geoNaturalEarth1().scale(150).translate([400, 250]));
       const worldGeoRef = useRef(null);
-      const currentTransformRef = useRef(d3.zoomIdentity);
+      const scrubberYearRef = useRef(scrubberYear);
+      const currentTransformRef = useRef(coinVaultHistoricalMapTransform);
+      useEffect(() => { scrubberYearRef.current = scrubberYear; }, [scrubberYear]);
       const zoomBehaviorRef = useRef(null);
 
       useEffect(() => { isVertexModeRef.current = isVertexMode; }, [isVertexMode]);
@@ -1491,6 +1480,14 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
       const isCurrentActiveInScrubber = useMemo(() => {
         return isEntityActiveInYear(entityMeta, scrubberYear);
       }, [entityMeta, scrubberYear]);
+
+      useEffect(() => {
+        if (selectedTimelineEntityId && !visibleEntities.some(e => String(e.id) === String(selectedTimelineEntityId))) {
+          setSelectedTimelineEntityId(visibleEntities[0] ? String(visibleEntities[0].id) : null);
+        } else if (!selectedTimelineEntityId && visibleEntities.length) {
+          setSelectedTimelineEntityId(String(visibleEntities[0].id));
+        }
+      }, [visibleEntities, selectedTimelineEntityId]);
 
       useEffect(() => {
         const svgEl = svgRef.current;
@@ -1533,6 +1530,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
           })
           .on("zoom", (e) => {
             currentTransformRef.current = e.transform;
+            coinVaultHistoricalMapTransform = e.transform;
             gRoot.attr("transform", e.transform);
             updateDynamicOverlay();
           });
@@ -1585,6 +1583,21 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
 
           if (isVertexModeRef.current) {
             setCurrentVertices(prev => [...prev, coords]);
+            return;
+          }
+
+          // Hit-test every active entity rather than relying on SVG stacking order.
+          // This makes overlapping historical territories individually selectable.
+          const matchingEntities = (entities || []).filter(ent =>
+            isEntityActiveInYear(ent, scrubberYearRef.current) &&
+            (ent.polygons || []).some(poly => pointInGeoPolygon(coords, poly.points))
+          );
+
+          if (matchingEntities.length === 1) {
+            setSelectedTimelineEntityId(String(matchingEntities[0].id));
+            setInspectingEntity(matchingEntities[0]);
+          } else if (matchingEntities.length > 1) {
+            setEntityChoices(matchingEntities);
           }
         };
 
@@ -1605,11 +1618,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
           visibleEntities.forEach(ent => {
             const gEnt = gClipped.append("g")
               .attr("class", "cursor-pointer")
-              .style("pointer-events", "all")
-              .on("click", (evt) => {
-                evt.stopPropagation();
-                setInspectingEntity(ent);
-              });
+              .style("pointer-events", "all");
 
             (ent.polygons || []).forEach((poly, idx) => {
               const pts = poly.points.map(p => projectionRef.current(p));
@@ -1648,11 +1657,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
               const gMint = gActive.append("g")
                 .attr("transform", `translate(${mx}, ${my})`)
                 .attr("class", "cursor-pointer")
-                .style("pointer-events", "all")
-                .on("click", (evt) => {
-                  evt.stopPropagation();
-                  setInspectingEntity(ent);
-                });
+                .style("pointer-events", "all");
               gMint.append("circle").attr("r", 4.5 / k).attr("fill", "#ff1744");
               gMint.append("circle").attr("r", 1.8 / k).attr("fill", "#ffffff");
             }
@@ -1706,6 +1711,9 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
 
       useEffect(() => {
         if (!focusTarget || !svgRef.current || !zoomBehaviorRef.current) return;
+        const focusKey = JSON.stringify([focusTarget.coords, focusTarget.zoomLevel || 18, focusTarget.focusId || null]);
+        if (coinVaultHistoricalFocusKey === focusKey) return;
+        coinVaultHistoricalFocusKey = focusKey;
         const [x, y] = projectionRef.current(focusTarget.coords);
         const k = focusTarget.zoomLevel || 18;
         const transform = d3.zoomIdentity.translate(400 - x * k, 250 - y * k).scale(k);
@@ -1850,12 +1858,12 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
       };
 
       const activeTimelineEntities = useMemo(() => {
-        return visibleEntities[0] || null;
-      }, [visibleEntities]);
+        return visibleEntities.find(e => String(e.id) === String(selectedTimelineEntityId)) || visibleEntities[0] || null;
+      }, [visibleEntities, selectedTimelineEntityId]);
 
       const coinsForInspectedEntity = useMemo(() => {
         if (!inspectingEntity) return [];
-        return (coins || []).filter(c => c.entityId === inspectingEntity.id);
+        return (coins || []).filter(c => String(c.entityId ?? "") === String(inspectingEntity.id));
       }, [coins, inspectingEntity]);
 
       const modernNationsInEmpire = useMemo(() => {
@@ -1908,6 +1916,32 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
             </button>
           </div>
 
+          {visibleEntities.length > 1 && (
+            <div className="absolute top-14 left-3 right-3 z-30 pointer-events-none">
+              <div className="pointer-events-auto bg-[#0b101eee] border border-amber-400/40 rounded-xl p-2 shadow-xl backdrop-blur-md">
+                <div className="text-[9px] uppercase tracking-wider text-amber-300 font-bold mb-1.5">
+                  Historical entities active in {formatYearDisplay(scrubberYear)} · select one
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto hide-scrollbar">
+                  {visibleEntities.map(ent => (
+                    <button
+                      key={ent.id}
+                      type="button"
+                      onClick={() => setSelectedTimelineEntityId(String(ent.id))}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-bold border ${
+                        String(activeTimelineEntities?.id) === String(ent.id)
+                          ? "bg-amber-400 text-black border-amber-200"
+                          : "bg-slate-900 text-slate-200 border-slate-700"
+                      }`}
+                    >
+                      {ent.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
           {activeTimelineEntities && (
             <div className="absolute bottom-24 inset-x-4 z-20 flex justify-center pointer-events-none">
               <div className="pointer-events-auto bg-[#0b101eee] border border-amber-400/50 backdrop-blur-md px-3.5 py-2 rounded-2xl shadow-2xl flex items-center gap-3">
@@ -1922,7 +1956,7 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
                   title="Click to change color">
                 </div>
                 
-                <div onClick={() => setInspectingEntity(activeTimelineEntities)} className="cursor-pointer">
+                <div onClick={() => { setSelectedTimelineEntityId(String(activeTimelineEntities.id)); setInspectingEntity(activeTimelineEntities); }} className="cursor-pointer">
                   <div className="text-xs font-black text-white flex items-center gap-1.5">
                     <span>{activeTimelineEntities.name}</span>
                     <span className="text-[10px] text-amber-400">ⓘ</span>
@@ -2153,6 +2187,38 @@ const handleSetModernCountryColor = (countryCode, vibrantColor) => {
                     className="flex-1 py-2 bg-amber-400 hover:bg-amber-300 text-black font-extrabold rounded-xl text-xs shadow-lg">
                     ✓ Apply & Save Color
                   </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {entityChoices.length > 0 && (
+            <div className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+              <div className="bg-[#0e1424] border border-amber-400/50 rounded-2xl w-full max-w-sm p-4 space-y-3 shadow-2xl">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-black text-white">Overlapping Historical Entities</h3>
+                  <button type="button" onClick={() => setEntityChoices([])} className="text-slate-400 hover:text-white text-lg">✕</button>
+                </div>
+                <p className="text-[11px] text-slate-400">More than one entity covers this location in {formatYearDisplay(scrubberYear)}. Choose which one to inspect or add a coin to.</p>
+                <div className="space-y-2 max-h-64 overflow-y-auto hide-scrollbar">
+                  {entityChoices.map(ent => (
+                    <button
+                      key={ent.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedTimelineEntityId(String(ent.id));
+                        setInspectingEntity(ent);
+                        setEntityChoices([]);
+                      }}
+                      className="w-full text-left flex items-center justify-between gap-3 p-3 rounded-xl bg-[#151c30] border border-slate-700 hover:border-amber-400"
+                    >
+                      <span className="min-w-0">
+                        <span className="block text-white text-xs font-bold">{ent.name}</span>
+                        <span className="block text-[10px] text-slate-400">{ent.ruler || "Ruler not specified"} · {formatYearDisplay(ent.startYear)}–{formatYearDisplay(ent.endYear)}</span>
+                      </span>
+                      <span className="text-amber-400 text-xs">Select →</span>
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
